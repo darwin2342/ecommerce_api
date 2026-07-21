@@ -1,4 +1,8 @@
 from __future__ import annotations
+from dotenv import load_dotenv
+import os
+load_dotenv()  # Load environment variables from .env file
+
 
 from flask import Flask, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
@@ -9,13 +13,15 @@ from sqlalchemy.orm import (
     mapped_column,
     relationship,
 )
-from sqlalchemy import ForeignKey, String, select
+from sqlalchemy import ForeignKey, String, DateTime, select
 from marshmallow import ValidationError
 from typing import List
+from datetime import datetime
+
 # Initialize Flask app
 app = Flask(__name__)
 
-app.config['SQLALCHEMY_DATABASE_URI'] = 'mysql+mysqlconnector://root:Swqhx123!%40@127.0.0.1:3307/ecommerce_api'
+app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv('DATABASE_URL')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
 class Base(DeclarativeBase):
@@ -44,13 +50,14 @@ order_product_association = db.Table(
 
 class User(db.Model):
     __tablename__ = 'users'
+
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(50), nullable=False)
     address: Mapped[str] = mapped_column(String(100), nullable=False)
     email: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
 
     orders: Mapped[List[Order]] = relationship(
-        back_populates="users",
+        back_populates="user",
         cascade="all, delete-orphan"
     )
 
@@ -58,15 +65,16 @@ class User(db.Model):
 
 class Order(db.Model):
     __tablename__ = 'orders'
+
     id: Mapped[int] = mapped_column(primary_key=True)
-    order_date: Mapped[str] = mapped_column(String(50), nullable=False)
+    order_date: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     user_id: Mapped[int] = mapped_column(ForeignKey('users.id'), nullable=False)
 
-    users: Mapped[List[User]] = relationship(
+    user: Mapped["User"] = relationship(
         back_populates="orders"
     )
 
-    products: Mapped[List[Product]] = relationship(
+    products: Mapped[List["Product"]] = relationship(
         secondary=order_product_association,
         back_populates="orders"
     )
@@ -77,7 +85,7 @@ class Product(db.Model):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     price: Mapped[float] = mapped_column(nullable=False)
     
-    orders: Mapped[List[Order]] = relationship(
+    orders: Mapped[List["Order"]] = relationship(
         secondary=order_product_association,
         back_populates="products"
     )
@@ -139,20 +147,22 @@ def create_user():
 @app.route('/users/<int:user_id>', methods=['PUT'])
 def update_user(user_id):
     user = db.session.get(User, user_id)
+
     if not user:
         return jsonify({"message": "User not found"}), 404
 
     try:
-        new_user_data = user_schema.load(request.json, partial=True)
+        updated_user = user_schema.load(
+            request.json,
+            instance=user,
+            partial=True
+        )
     except ValidationError as e:
         return jsonify(e.messages), 400
 
-    user.name = new_user_data['name']
-    user.address = new_user_data['address']
-    user.email = new_user_data['email']
 
     db.session.commit()
-    return user_schema.jsonify(user), 200
+    return user_schema.jsonify(updated_user), 200
 
 @app.route('/users/<int:user_id>', methods=['DELETE'])
 def delete_user(user_id):
@@ -193,11 +203,15 @@ def create_product():
 @app.route('/products/<int:product_id>', methods=['PUT'])
 def update_product(product_id):
     product = db.session.get(Product, product_id)
+
     if not product:
         return jsonify({"message": "Product not found"}), 404
 
     try:
-        updated_product = product_schema.load(request.json, instance = product, partial=True)
+        updated_product = product_schema.load(
+            request.json, 
+            instance=product, 
+            partial=True)
     except ValidationError as e:
         return jsonify(e.messages), 400
 
@@ -222,18 +236,24 @@ def create_order():
     except ValidationError as e:
         return jsonify(e.messages), 400
     
+    user = db.session.get(User, new_order.user_id)
+
+    if not user:
+        return jsonify({"message": "User not found"}), 404
+    
     db.session.add(new_order)
     db.session.commit()
 
     return order_schema.jsonify(new_order), 201
 
-@app.route('/orders/<int:order_id>/add_product/<int:product_id>', methods=['POST'])
+@app.route('/orders/<int:order_id>/add_product/<int:product_id>', methods=['PUT'])
 def add_product_to_order(order_id, product_id):
     order = db.session.get(Order, order_id)
-    product = db.session.get(Product, product_id)
-
+    
     if not order:
         return jsonify({"message": "Order not found"}), 404
+    
+    product = db.session.get(Product, product_id)
 
     if not product:
         return jsonify({"message": "Product not found"}), 404
@@ -280,6 +300,9 @@ def get_products_in_order(order_id):
         return jsonify({"message": "Order not found"}), 404
 
     return product_schema.jsonify(order.products, many=True), 200
+
+#POST /orders to create a new order for user.
+
 
 with app.app_context():
     db.create_all()
